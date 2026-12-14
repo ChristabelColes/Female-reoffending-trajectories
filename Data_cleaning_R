@@ -1,0 +1,850 @@
+####################################
+# Trajectory analysis data cleaning
+####################################
+
+# This script contains the code for data cleaning and preparation needed before running 
+# a latent class analysis to identify offending trajectories in the sample. It includes 
+# cleaning the PNC data to make it wide, linking with NPD data to check age and gender and 
+# bring in ethnicity, and create the final variables needed for the analysis.
+
+# Load libraries 
+library(tidyverse)
+
+####### Change variables to numeric #######
+# Convert Offence start age and disposal days from character to numeric variables
+PNC <- PNC %>% mutate(across(c(OffenceStartAge, DisposalDays), as.numeric))
+
+####### Drop non-guilty, warning, breach and non-offences offences #######
+# Drop any non-guilty or warning offences
+PNC <- PNC %>% filter(grepl('G|J', AdjudicationCode))
+
+# Create an ever breach offender variable for each individual using the offence group
+# and offence code variables
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Ever_breach= +any(Offence_group=='23 Breach offences', 
+                           HOOffenceCode=="BRC00", 
+                           HOOffenceCode=="59800"))%>% 
+  ungroup()
+
+# Drop all breach and non-offences 
+PNC <- PNC %>% filter(Offence_group != '23 Breach offences')
+PNC <- PNC %>% filter(HOOffenceCode!="BRC00" & HOOffenceCode!="59800" &
+                      HOOffenceCode!="22222")
+
+####### Clean offence group variable #######
+# Change offence group to a factor variable 
+PNC <- PNC %>% mutate(Offence_group=as.factor(Offence_group))
+
+# Merge offence group "11 Summary non-motoring" and "11 Summary offences excluding motoring offences"
+PNC <- PNC %>% mutate(Offence_group = 
+                      fct_collapse(Offence_group, "11 Summary offences excluding motoring"= 
+                                 c("11 Summary non-motoring", "11 Summary offences excluding motoring")))
+
+# Merge offence group "12 Summary motoring" and "12 Summary motoring offences"
+PNC <- PNC %>% mutate(Offence_group = 
+                      fct_collapse(Offence_group, "12 Summary motoring offences"= 
+                                 c("12 Summary motoring", "12 Summary motoring offences")))
+
+# Create an ever outside England and Wales variable for each individual using the offence group variable
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+               mutate(Ever_OEW= +any(Offence_group=='21 Offences outside England & Wales')) %>% 
+               ungroup()
+
+# Recode offences outside England and Wales into the 12 categories using the codes in HOOffenceCode column
+PNC <- PNC %>% mutate(Offence_group = case_match(HOOffenceCode, 
+                                              c("S0100", "N0100", "M0100", "G0100", "J0100") ~ "01 Violence against the person", 
+                                              c("S0200", "N0200", "M0200", "G0200", "J0200") ~ "02 Sexual offences", 
+                                              c("S0300", "N0300", "M0300", "G0300", "J0300") ~ "03 Robbery", 
+                                              c("S0400", "N0400", "M0400", "G0400", "J0400") ~ "04 Theft Offences", 
+                                              c("S0500", "N0500", "M0500", "G0500", "J0500") ~ "05 Criminal damage and arson",
+                                              c("S0600", "N0600", "M0600", "G0600", "J0600") ~ "06 Drug offences", 
+                                              c("S0700", "N0700", "M0700", "G0700", "J0700") ~ "07 Possession of weapons", 
+                                              c("S0800", "N0800", "M0800", "G0800", "J0800") ~ "08 Public order offences", 
+                                              c("S0900", "N0900", "M0900", "G0900", "J0900") ~ "09 Miscellaneous crimes against society",
+                                              c("S1000", "N1000", "M1000", "G1000", "J1000") ~ "10 Fraud offences", 
+                                              c("S1100", "N1100", "M1100", "G1100", "J1100") ~ "11 Summary offences excluding motoring",
+                                              c("S1200", "N1200", "M1200", "G1200", "J1200") ~ "12 Summary motoring offences", 
+                                              .default= Offence_group))
+
+######## Remove individuals with inaccurate/missing offence ages #######
+# Drop all offenders (not just offences) with missing offence age, offence ages of <10 
+# (age of criminal responsibility) OR >31 (those born from 1990 onwards can't be over 31)
+# (if we only drop offences, we can't know for sure the age of their first and last offence)
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  filter(all(OffenceStartAge > 9 & OffenceStartAge < 32 & !is.na(OffenceStartAge))) %>% ungroup()
+
+####### Drop implausible offence start dates #######
+# Some Offence start dates are before 2000. This is not compatible with the age of criminal responsibility being 10, 
+# and the fact that all offenders should have been born from 1990 onwards, so drop them 
+# by first extracting the year and making it into a new variable 
+PNC <- PNC %>% mutate(OffenceyearOSD=lubridate::year(OffenceStartDate))
+
+# Then drop all those with offences pre 2000
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  filter(all(OffenceyearOSD > 1999)) %>% 
+  ungroup()
+
+# Create a variable containing year of first offence for each offender, this will allow
+# checking of age against year of birth when merged with NPD data
+PNC <- PNC %>% 
+  arrange(`MoJUID"`, OffenceyearOSD) %>%
+  group_by(`MoJUID"`) %>% 
+  mutate(Year_First_Offence_OSD = min(OffenceyearOSD)) %>% 
+  ungroup() %>% 
+  select(-OffenceyearOSD)
+
+####### Create offence characteristic variables #######
+# Create age at first offence variable using 'OffenceStartAge' 
+PNC <- PNC %>% arrange(`MoJUID"`, OffenceStartAge) %>%
+  group_by(`MoJUID"`) %>% 
+  mutate(Age_First_Offence = min(OffenceStartAge)) %>% ungroup()
+
+# Create age at last offence variable using 'OffenceStartAge' 
+PNC <- PNC %>% arrange(`MoJUID"`, OffenceStartAge) %>%
+  group_by(`MoJUID"`) %>% 
+  mutate(Age_Last_Offence = max(OffenceStartAge)) %>% ungroup()
+
+# Calculate criminal career duration in years, by subtracting first offence age from last
+PNC <- PNC %>% mutate(Criminal_career_duration = Age_Last_Offence - Age_First_Offence)
+
+# Check criminal career duration; it's not possible to have a -ve criminal career duration 
+# or one >21 years as age of CR=10 and max follow-up is 31 years
+summary(PNC_GJ_NB$Criminal_career_duration>21)
+summary(PNC_GJ_NB$Criminal_career_duration<0)
+
+# Use the number of distinct court caution dates to create a total number of offences per offender variable
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Total_offences_CCD= n_distinct(CourtCautionDate)) %>% 
+  ungroup()
+
+# Create the same variable but using offence start date
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Total_offences_OSD= n_distinct(OffenceStartDate))%>% 
+  ungroup()
+# There is a slight mismatch between these two variables but keep both for comparison 
+
+# Also create the same variable above but using the number of rows per MoJUID 
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Total_offences_NROWS=n()) %>% 
+  ungroup()
+
+####### Create custodial sentencing variables #######
+# Create an ever custodial sentence variable using PNCDisposalCodes listed as 'Custodial' in metadata,
+# NOT including suspended sentences
+PNC <- PNC %>% group_by(`MoJUID"`) %>%
+  mutate(Ever_Custodial = +any(PNCDisposalCode %in% 
+                                 c('1002','1003', '1004', '1005', '1006', '1007', '1008', '1022', 
+                                   '1024', '1055', '1056', '1058', '1073', '1074', '1075', '1077', 
+                                   '1080', '1081', '1088', '1091', '1092', '1093', '1110', '1111', 
+                                   '1112', '1114',  '1121', '1123', '1124', '1126', '1133', '1161', 
+                                   '1162', '1170', '1174', '3053', '3132', '3187', '3190', '3207', 
+                                   '3211', '3215', '3216', '3217', '3230', '3253', '3268', '3269', 
+                                   '5002', '5003', '5004', '5005', '5006', '5008', '5009', '5012', 
+                                   '5013', '5019'))) %>%
+  ungroup()
+
+# Create a <12 month custodial sentence binary variable
+# First create a variable that says whether or not each offence (not offender) was custodial
+PNC <- PNC %>% mutate(Custodial_Offence = ifelse(PNCDisposalCode %in% 
+                                      c('1002','1003', '1004', '1005', '1006', '1007', '1008', '1022', 
+                                        '1024', '1055', '1056', '1058', '1073', '1074', '1075', '1077', 
+                                        '1080', '1081', '1088', '1091', '1092', '1093', '1110', '1111', 
+                                        '1112', '1114', '1121', '1123', '1124', '1126', '1133', '1161', 
+                                        '1162', '1170', '1174', '3053', '3132', '3187', '3190', '3207', 
+                                        '3211', '3215', '3216', '3217', '3230', '3253', '3268', '3269', 
+                                        '5002', '5003', '5004', '5005', '5006', '5008', '5009', '5012', 
+                                        '5013', '5019'), "1", "0"))
+
+# Use this to create variable that says whether an individual has ever received a custodial sentence
+# that is also under a year, the MoJ count a month as 30 days therefore a year = 360 days not 365
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Custody_U12M = +any(Custodial_Offence=='1' & DisposalDays <360, na.rm=TRUE)) %>% ungroup()
+
+# Create a total custodial disposal days per offender variable
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Total_DisposalDays = sum(DisposalDays, na.rm=TRUE)) %>% ungroup()
+
+# Create a copy of the disposal days variable, to then remove any non custodial disposal days 
+PNC <- PNC %>% mutate(DisposalDaysC=DisposalDays)
+
+# Replace all non-custodial disposal days with NA or 0 (converted to a character var first to replace the values)
+PNC <- PNC %>% mutate(DisposalDaysC=as.character(DisposalDaysC))
+PNC <- PNC %>% mutate(DisposalDaysC = case_match(Custodial_Offence, "0" ~ "0", 
+                                        .default=DisposalDaysC)) %>% 
+               mutate(DisposalDaysC=as.numeric(DisposalDaysC))
+
+# Now sum this variable, grouped by MoJUID to get total days in custody for each person
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(Total_DisposalDaysC = sum(DisposalDaysC, na.rm=TRUE)) %>% ungroup() 
+
+# Create a categorical total disposal days per offender variable using MoJ/DfE descriptive statistics definitions
+PNC <- PNC %>% mutate(Total_DisposalDaysC_Cat = as.factor(
+         ifelse(Total_DisposalDaysC>0 & Total_DisposalDaysC<=180, "Up to and incl 6 months",
+         ifelse(Total_DisposalDaysC>180 & Total_DisposalDaysC<=360, "Over 6 months to 12 months", 
+         ifelse(Total_DisposalDaysC>360 & Total_DisposalDaysC<=720, "Over 12 months to 24 months", 
+         ifelse(Total_DisposalDaysC>720, "Over 24 months", 
+         "No custodial sentence"))))))
+
+# Reorder these levels into a logical order
+PNC <- PNC  %>% mutate(Total_DisposalDaysC_Cat=fct_relevel(Total_DisposalDaysC_Cat, 
+                                            "No custodial sentence",
+                                            "Up to and incl 6 months", 
+                                            "Over 6 months to 12 months", 
+                                            "Over 12 months to 24 months", 
+                                            "Over 24 months"))
+# Note that some individuals included in the no custodial sentence level above, HAVE received a custodial sentence, 
+# but no disposal duration is reported. When reporting the N for no custodial sentence level, 
+# use the N from the Ever_Custodial variable and note this.
+
+# Create a binary life sentence variable using disposal duration codes Y99 and Y999
+PNC <- PNC %>% group_by(`MoJUID"`) %>%  
+  mutate(Life_Sentence = +any(DisposalDuration %in% c("Y99", "Y999"))) %>%
+  ungroup()
+
+# Delete variables used to calculate the custodial duration variables
+PNC <- PNC %>% select(-DisposalDaysC, -Custodial_Offence)
+
+####### Create sexual/violent offender type variables #######
+# Create a binary Violent and sexual offender vs non violent offender variable, using offence group
+PNC <- PNC %>% group_by(`MoJUID"`) %>%
+  mutate(Violent_Sexual_OG = +any(Offence_group %in% 
+                                    c('01 Violence against the person','02 Sexual offences'))) %>%
+  ungroup()
+
+# Create a more specific contact violent vs non-violent offender variable using the offence group violence code 
+# but HOOffenceCode for contact sexual offences only
+PNC <- PNC %>% group_by(`MoJUID"`) %>%
+  mutate(Violent_ContactSex_Offender = +any(Offence_group %in% 
+                                              c('01 Violence against the person') | HOOffenceCode %in% c('01902') |
+                                              HOOffenceCode %in% c('01907') | HOOffenceCode %in% c('01908') |
+                                              HOOffenceCode %in% c('01909') | HOOffenceCode %in% c('01910') |
+                                              HOOffenceCode %in% c('01911') | HOOffenceCode %in% c('01912') |
+                                              HOOffenceCode %in% c('01913') | HOOffenceCode %in% c('01914') |
+                                              HOOffenceCode %in% c('01916') | HOOffenceCode %in% c('01917') | 
+                                              HOOffenceCode %in% c('01918') | HOOffenceCode %in% c('01919'))) %>%
+  ungroup()
+
+# Create a serious violence variable using the DfE serious violence code
+PNC <- PNC %>% group_by(`MoJUID"`) %>%
+  mutate(Serious_Violent_offender = +any(HOOffenceCode %in% 
+                                           c('00100','00101', '00102', '00200', '00301', '00302', '00303', '00304', 
+                                             '00305', '00306', '00401', '00402', '00403', '00501', '00504', '00505', 
+                                             '00506', '00507', '00509', '00510', '00513', '00514', '00515', '00516', 
+                                             '00517', '00518', '00519', '00520', '00521', '00522', '00527', '00802', 
+                                             '00804', '00805', '00806', '00833', '00840', '00846', '00859', '03401', 
+                                             '03402', '03410', '02802', '05601', '00803', '00811', '00813', '00814',
+                                             '00815', '00816', '00817', '00818', '00823', '00824', '00825', '00826', 
+                                             '00827', '00828', '00853', '00854', '00861', '00862', '00863', '00864', 
+                                             '08101', '08103', '08104', '08107', '08108', '08109', '08110', '08111', 
+                                             '08112', '08113', '08114', '08115', '08116', '08117', '08126', '08127', 
+                                             '08129', '08130', '08135', '08136', '08137', '08138', '08139', '08140', 
+                                             '08142', '08143', '08144', '08145', '08169', '08170', '08171', '08172',
+                                             '08173', '08174', '08176', '08177', '08178', '08179', '08180', '08181', 
+                                             '08182', '08183', '08184', '08185', '08186', '08187', '08188', '08189', 
+                                             '08190', '08191', '09001', '09002', '09003', '09004', '09005', '05914', 
+                                             '05915', '06906'))) %>%
+  ungroup()
+
+####### Create categorical first/last offence variables for LCA #######
+# Create a categorical age at first offence variable with categories
+# 10-13= childhood onset, 14-17 = adolescent onset, 18-20 young adult onset, >=21 adult onset 
+PNC <- PNC %>% mutate(Age_first_offence_category = as.factor(ifelse(Age_First_Offence < 14, "Child", 
+                                                              ifelse(Age_First_Offence < 18, "Adolescent",
+                                                              ifelse(Age_First_Offence < 21, "Young adult", 
+                                                              ifelse(Age_First_Offence > 20, "Adult", "NA"))))))
+
+# Create a categorical age at last offence variable with categories same as above
+# 10-17 = childhood/adolescent desistence, 18-20 young adult desistence, >=21 adult desistence 
+PNC <- PNC %>% mutate(Age_last_offence_category = as.factor(ifelse(Age_Last_Offence < 18, "Child/Adolescent",
+                                                             ifelse(Age_Last_Offence < 21, "Young adult", 
+                                                             ifelse(Age_Last_Offence > 20, "Adult", "NA")))))
+
+####### Create variables with the number of offences committed for each age range #######
+# Create a series of categorical variables showing the number of rows for each MoJUID
+# this will give us the number of offences committed at each age range
+# 10-17 = Juvenile
+PNC <- PNC %>% group_by(`MoJUID"`) %>% arrange(OffenceStartAge) %>% 
+  mutate(Juvenile_offences_Nrow = sum(OffenceStartAge < 18)) %>%
+  ungroup()
+# 18-20 = Young Adult
+PNC <- PNC %>% group_by(`MoJUID"`) %>% arrange(OffenceStartAge) %>% 
+  mutate(Young_Adult_offences_Nrow = sum(OffenceStartAge >17 & OffenceStartAge<21)) %>%
+  ungroup()
+# >=21 = Adult
+PNC <- PNC %>% group_by(`MoJUID"`) %>% arrange(OffenceStartAge) %>% 
+  mutate(Adult_offences_Nrow = sum(OffenceStartAge > 20)) %>%
+  ungroup()
+
+# Create the same var as above but cumulative so number of offences up to each age limit
+# rather than within an age range 
+# 10-17 = Juvenile
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(TOTAL_Juvenile_offences_Nrow = sum(OffenceStartAge < 18)) %>%
+  ungroup()
+# 18-20 = Young Adult
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(TOTAL_Young_Adult_offences_Nrow = sum(OffenceStartAge < 21)) %>%
+  ungroup()
+# >=21 = Adult
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(TOTAL_Adult_offences_Nrow = sum(OffenceStartAge < 32)) %>%
+  ungroup()
+
+####### Make offence group variable wide #######
+# Some individuals have no offence group recorded. The HO offence code shows that these offences are 
+# public order offences - therefore change the offence group accordingly
+PNC <- PNC %>% mutate(Offence_group = case_match(Offence_group, " " ~ "08 Public order offences", 
+                                                   .default= Offence_group))
+
+# In order to look at offence types when data is wide, create a variable for each offence type indicating 
+# how many of each offence type each individual has committed
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+  mutate(No_01Violence = sum(Offence_group=="01 Violence against the person"),
+         No_02Sexual = sum(Offence_group=="02 Sexual offences"),
+         No_03Robbery = sum(Offence_group=="03 Robbery"), 
+         No_04Theft = sum(Offence_group=="04 Theft Offences"),
+         No_05Criminaldamage = sum(Offence_group=="05 Criminal damage and arson"),
+         No_06Drug = sum(Offence_group=="06 Drug offences"),
+         No_07Weapons = sum(Offence_group=="07 Possession of weapons"),
+         No_08Publicorder = sum(Offence_group=="08 Public order offences"),
+         No_09Miscellaneous = sum(Offence_group=="09 Miscellaneous crimes against society"),
+         No_10Fraud = sum(Offence_group=="10 Fraud offences"),
+         No_11Summary = sum(Offence_group=="11 Summary offences excluding motoring"),
+         No_12Summarymotoring = sum(Offence_group=="12 Summary motoring offences"),
+         No_20Unknown = sum(Offence_group=="20 Unknown")) %>% ungroup()
+
+# Create a variable corresponding to each offence that says whether the offence resulted in a custodial sentence
+PNC <- PNC %>% mutate(Custodial_Offence = ifelse(PNCDisposalCode %in% 
+                                      c('1002','1003', '1004', '1005', '1006', '1007', '1008', '1022', 
+                                        '1024', '1055', '1056', '1058', '1073', '1074', '1075', '1077', 
+                                        '1080', '1081', '1088', '1091', '1092', '1093', '1110', '1111', 
+                                        '1112', '1114', '1121', '1123', '1124', '1126', '1133', '1161', 
+                                        '1162', '1170', '1174', '3053', '3132', '3187', '3190', '3207', 
+                                        '3211', '3215', '3216', '3217', '3230', '3253', '3268', '3269', 
+                                        '5002', '5003', '5004', '5005', '5006', '5008', '5009', '5012', 
+                                        '5013', '5019'), "1", "0"))
+
+# Create a variable for each offence type showing how many of these offences resulted in a custodial sentence
+PNC <- PNC %>% group_by(`MoJUID"`) %>% 
+        mutate(Custody_Violence = sum(Offence_group=="01 Violence against the person" & Custodial_Offence=="1"),
+               Custody_Sexual = sum(Offence_group=="02 Sexual offences" & Custodial_Offence=="1"),
+               Custody_Robbery = sum(Offence_group=="03 Robbery" & Custodial_Offence=="1"),
+               Custody_Theft = sum(Offence_group=="04 Theft Offences" & Custodial_Offence=="1"),
+               Custody_Criminaldamage = sum(Offence_group=="05 Criminal damage and arson" & Custodial_Offence=="1"),
+               Custody_Drug = sum(Offence_group=="06 Drug offences" & Custodial_Offence=="1"),
+               Custody_Weapons = sum(Offence_group=="07 Possession of weapons" & Custodial_Offence=="1"),
+               Custody_Publicorder = sum(Offence_group=="08 Public order offences" & Custodial_Offence=="1"),
+               Custody_Miscellaneous = sum(Offence_group=="09 Miscellaneous crimes against society" & Custodial_Offence=="1"),
+               Custody_Fraud = sum(Offence_group=="10 Fraud offences" & Custodial_Offence=="1"),
+               Custody_SummaryNM = sum(Offence_group=="11 Summary offences excluding motoring" & Custodial_Offence=="1"),
+               Custody_SummaryM = sum(Offence_group=="12 Summary motoring offences" & Custodial_Offence=="1"),
+               Custody_Unknown = sum(Offence_group=="20 Unknown" & Custodial_Offence=="1")) %>% ungroup()
+
+# Before we merge the PNC and census data for checking, we need to make the PNC short and save as a new dataset, 
+# first keep only the variables we need (age and date variables for checking and new variables we've created)
+PNC <- PNC %>% select(-CaseID, -OffenceID, -DisposalID, -OffenceStartAge, -CourtCautionDate,
+                            -PNCDisposalCode, -HODisposalCode, -ACPOCode, -CCCJSCode, -HOOffenceCode, 
+                            -Offence_group, -OffenceStartDate, -DisposalDuration, -DisposalDays, -IsPrimaryOffence, 
+                            -DisposalRank, -AdjudicationCode, -Custodial_Offence)
+
+#Now keep first row only for each offender 
+PNC <- PNC %>% group_by(`MoJUID"`) %>% filter(row_number()==1) %>% ungroup()
+
+######## Merge datasets #######
+# Make sure the merging variable has the same name across datasets 
+PNC <- PNC %>% rename(MoJUID = `MoJUID"`)
+
+#Load the NPD data and merge the two datasets, with an inner join 
+PNC_CENSUS <- inner_join(CENSUS, PNC, by=c("MoJUID"))
+# We have dropped individuals without school census info, as we cannot check their age or gender
+# or with an MOJUID in census records but no offending info after the data cleaning above.
+
+####### Clean Gender and DOB #######
+# Change AP_Gender as it is coded as 0/1, rather than M/F & put as character for now for consistency across Gender variables
+# Also, recode 0=Not known and 9=Not specified as NA
+PNC_CENSUS <- PNC_CENSUS %>% mutate(AP_Gender= as.character(AP_Gender), 
+                                    AP_Gender=recode(AP_Gender, 
+                                                     "1"="M", 
+                                                     "2"="F", 
+                                                     "0"=NULL,
+                                                     "9"=NULL))
+
+# Create one gender variable that collates all the census years together 
+PNC_CENSUS <- PNC_CENSUS %>% unite(Gender, c(AP_Gender, PRU_Gender, Gender_02, Gender_03, 
+                                            Gender_04, Gender_05, Gender_SPR06, 
+                                            Gender_SPR07, Gender_SPR06, Gender_SPR07, 
+                                            Gender_SPR08, Gender_SPR09, Gender_SPR10, 
+                                            Gender_SPR11, Gender_SPR12, Gender_SPR13), na.rm=TRUE)
+
+# Keep last gender entry, so that we have the most recent record of gender for those with 
+# inconsistent records this in accordance with DfE (2022) for ethnicity
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Gender= substr(Gender, nchar(Gender)-0, nchar(Gender))) %>% 
+  mutate(Gender=as.factor(Gender))
+
+# Remove individuals with missing gender
+PNC_CENSUS <- PNC_CENSUS %>% filter(Gender!="")
+
+# Create one YOB variable that collates all the census years together
+PNC_CENSUS <- PNC_CENSUS %>% unite(YOB, c(AP_YearOfBirth, PRU_YearOfBirth,
+                                        YearOfBirth_02, YearOfBirth_03, 
+                                        YearOfBirth_04, YearOfBirth_05, 
+                                        YearOfBirth_SPR06, YearOfBirth_SPR07, 
+                                        YearOfBirth_SPR08, YearOfBirth_SPR09, 
+                                        YearOfBirth_SPR10, YearOfBirth_SPR11, 
+                                        YearOfBirth_SPR12, YearOfBirth_SPR13), na.rm=TRUE) 
+
+# Keep the last 4 digits of each YOB entry
+PNC_CENSUS <- PNC_CENSUS %>% mutate(YOB= substr(YOB, nchar(YOB)-3, nchar(YOB)))%>% 
+  mutate(YOB=as.numeric(YOB))
+
+# Create a copy of the YOB variable and convert to numeric to use for checking later
+PNC_CENSUS <- PNC_CENSUS %>% mutate(YOB_N=YOB) %>% mutate(YOB_N=as.numeric(YOB_N))
+
+# Create one MOB variable that collates all the census years together and drop the duplicate MOB entries
+PNC_CENSUS <- PNC_CENSUS %>% unite(MOB, c(AP_MonthOfBirth, PRU_MonthOfBirth,
+                                        MonthOfBirth_02, MonthOfBirth_03, 
+                                        MonthOfBirth_04, MonthOfBirth_05, 
+                                        MonthOfBirth_SPR06, MonthOfBirth_SPR07, 
+                                        MonthOfBirth_SPR08, MonthOfBirth_SPR09, 
+                                        MonthOfBirth_SPR10, MonthOfBirth_SPR11, 
+                                        MonthOfBirth_SPR12, MonthOfBirth_SPR13), na.rm=TRUE)
+
+# Keep the last two digits of each MOB record
+PNC_CENSUS <- PNC_CENSUS %>% mutate(MOB= substr(MOB, nchar(MOB)-1, nchar(MOB)))
+
+# For single digit months we have an underscore before, recode these to remove it
+PNC_CENSUS <- PNC_CENSUS %>% mutate(MOB =recode(MOB,"_1"="1",                 
+                                              "_2"="2",                                      
+                                              "_3"="3",                                  
+                                              "_4"="4",                                
+                                              "_5"="5",                               
+                                              "_6"="6",                             
+                                              "_7"="7",                            
+                                              "_8"="8",                         
+                                              "_9"="9"))
+# Recode as numeric 
+PNC_CENSUS <- PNC_CENSUS %>% mutate(MOB=as.numeric(MOB))
+
+####### Free school meal eligibility #######
+# Create an Ever FSM variable (1=Yes, 0=No, NA) using FSM variables across all census years
+# individuals with missing data at all timepoints = NA
+# those eligible at any timepoint = 1, otherwise = 0
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Ever_FSM1=ifelse(is.na(FreeSchoolMeals_02) & is.na(FSMeligible_03) & 
+                                                     is.na(FSMeligible_04) & is.na(FSMeligible_05) & 
+                                                     is.na(FSMeligible_SPR06) & is.na(FSMeligible_SPR07) &
+                                                     is.na(FSMeligible_SPR08) & is.na(FSMeligible_SPR09) & 
+                                                     is.na(FSMeligible_SPR10) & is.na(FSMeligible_SPR11) & 
+                                                     is.na(FSMeligible_SPR12) & is.na(FSMeligible_SPR13) &
+                                                     is.na(EVERFSM_6_SPR10) & is.na(EVERFSM_6_SPR11) & 
+                                                     is.na(EVERFSM_6_SPR12) & is.na(EVERFSM_6_SPR13) & 
+                                                     is.na(AP_FSMeligible) & is.na(PRU_FSMeligible), 
+                                                   NA, 0),
+                                  Ever_FSM1=as.character(Ever_FSM1))
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Ever_FSM2=ifelse(FreeSchoolMeals_02=="1" | FSMeligible_03=="1" | 
+                                                     FSMeligible_04=="1" | FSMeligible_05=="1" |
+                                                     FSMeligible_SPR06=="1" | FSMeligible_SPR07=="1" |
+                                                     FSMeligible_SPR08=="1" | FSMeligible_SPR09=="1" | 
+                                                     FSMeligible_SPR10=="1" | FSMeligible_SPR11=="1" | 
+                                                     FSMeligible_SPR12=="1" | FSMeligible_SPR13=="1" | 
+                                                     EVERFSM_6_SPR10=="1" | EVERFSM_6_SPR11=="1" | 
+                                                     EVERFSM_6_SPR12=="1" |EVERFSM_6_SPR13=="1" | 
+                                                     AP_FSMeligible=="1" | PRU_FSMeligible=="1",
+                                                   1, 0),
+                                  Ever_FSM2=as.character(Ever_FSM2))
+
+# Merge these variables above to create one Ever FSM variable
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Ever_FSM = case_match(Ever_FSM2, "1" ~ "1", .default=Ever_FSM1),
+                                    Ever_FSM=as.factor(Ever_FSM)) %>% 
+                             select(-Ever_FSM2, -Ever_FSM1)
+
+# Drop the other FSM eligible variabless
+PNC_CENSUS <- PNC_CENSUS %>% select(-FreeSchoolMeals_02, -FSMeligible_03, -FSMeligible_04, 
+                                  -FSMeligible_05, -FSMeligible_SPR06, -FSMeligible_SPR07,
+                                  -FSMeligible_SPR08, -FSMeligible_SPR09, -FSMeligible_SPR10, 
+                                  -FSMeligible_SPR11, -FSMeligible_SPR12, -FSMeligible_SPR13, 
+                                  -EVERFSM_6_SPR10, -EVERFSM_6_SPR11, -EVERFSM_6_SPR12, 
+                                  -EVERFSM_6_SPR13, -AP_FSMeligible, -PRU_FSMeligible)
+
+####### Ethnicity variable #######
+# Spring, PRU and AP Census variables use Ethnic group major codes (other, asian, black, chinese, mixed, unclassified, white)
+
+# Recode as White, Black, Asian, Mixed, Other (Chinese, Other) and Unknown
+PNC_CENSUS <- PNC_CENSUS %>% mutate(EthnicGroupMajor_SPR06=as.factor(EthnicGroupMajor_SPR06)) %>%
+  mutate(EthnicGroupMajor_SPR06 = fct_collapse(EthnicGroupMajor_SPR06, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR07=as.factor(EthnicGroupMajor_SPR07)) %>%
+  mutate(EthnicGroupMajor_SPR07 = fct_collapse(EthnicGroupMajor_SPR07, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL"))  %>% 
+  mutate(EthnicGroupMajor_SPR08=as.factor(EthnicGroupMajor_SPR08)) %>%
+  mutate(EthnicGroupMajor_SPR08 = fct_collapse(EthnicGroupMajor_SPR08, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR09=as.factor(EthnicGroupMajor_SPR09)) %>%
+  mutate(EthnicGroupMajor_SPR09 = fct_collapse(EthnicGroupMajor_SPR09, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR10=as.factor(EthnicGroupMajor_SPR10)) %>%
+  mutate(EthnicGroupMajor_SPR10 = fct_collapse(EthnicGroupMajor_SPR10, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR11=as.factor(EthnicGroupMajor_SPR11)) %>%
+  mutate(EthnicGroupMajor_SPR11 = fct_collapse(EthnicGroupMajor_SPR11, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR12=as.factor(EthnicGroupMajor_SPR12)) %>%
+  mutate(EthnicGroupMajor_SPR12 = fct_collapse(EthnicGroupMajor_SPR12, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(EthnicGroupMajor_SPR13=as.factor(EthnicGroupMajor_SPR13)) %>%
+  mutate(EthnicGroupMajor_SPR13 = fct_collapse(EthnicGroupMajor_SPR13, 
+                                               "White" = "WHIT",
+                                               "Black" = "BLAC",
+                                               "Asian"="ASIA",
+                                               "Mixed"="MIXD",
+                                               "Other"=c("AOEG", "CHIN"), 
+                                               "Unknown"="UNCL")) %>% 
+  mutate(AP_EthnicGroupMajor=as.factor(AP_EthnicGroupMajor)) %>%
+  mutate(AP_EthnicGroupMajor = fct_collapse(AP_EthnicGroupMajor, 
+                                            "White" = "WHIT",
+                                            "Black" = "BLAC",
+                                            "Asian"="ASIA",
+                                            "Mixed"="MIXD",
+                                            "Other"=c("AOEG", "CHIN"), 
+                                            "Unknown"="UNCL")) %>% 
+  mutate(PRU_EthnicGroupMajor=as.factor(PRU_EthnicGroupMajor)) %>%
+  mutate(PRU_EthnicGroupMajor = fct_collapse(PRU_EthnicGroupMajor, 
+                                             "White" = "WHIT",
+                                             "Black" = "BLAC",
+                                             "Asian"="ASIA",
+                                             "Mixed"="MIXD",
+                                             "Other"=c("AOEG", "CHIN"), 
+                                             "Unknown"="UNCL"))
+
+# Recode annual census 03-05 ethnicity codes to the same as above (can't recode census 02 as no metadata available)
+# Census 03-05 uses 94-97 codes
+PNC_CENSUS <- PNC_CENSUS %>% select(-EthnicGroup_02) %>%
+  mutate(Ethnicity_03=as.factor(Ethnicity_03)) %>% 
+  mutate(Ethnicity_03= fct_collapse(Ethnicity_03, 
+                                    "White" =c("WALB", "WBOS", "WBRI", "WCRO",
+                                               "WEEU", "WENG", "WEUR", "WGRC", 
+                                               "WGRE", "WGRK", "WIRI", "WIRT", 
+                                               "WITA", "WKOS", "WOTH", "WOTW", 
+                                               "WOWB", "WPOR", "WROM", "WSCO", 
+                                               "WSER", "WTUC", "WTUK", "WTUR", 
+                                               "WWEL", "WWEU", "woth"),
+                                    "Black"=c("BAFR", "BANN", "BAOF","BCON", 
+                                              "BCRB", "BEUR", "BGHA","BNAM", 
+                                              "BNGN", "BOTB", "BOTH","BSLN", 
+                                              "BSOM", "BSUD"),
+                                    "Asian"=c("AAFR", "ABAN", "AKAO",
+                                              "AKPA", "AMPK", "ANEP", "AOPK",
+                                              "AOTA", "AOTH", "APKN", "ASLT",
+                                              "ASNL", "AIND"),
+                                    "Mixed"=c("MABL","MAOE", "MACH", "MBCH", 
+                                              "MBOE", "MCOE", "MOTH", "MOTM", 
+                                              "MWAI", "MWAO", "MWAP", "MWAS", 
+                                              "MWBA", "MWBC", "MWCH", "MWOE"),
+                                    "Other"=c("CHKC", "CHNE", "COCH", "CSNG", 
+                                              "CMAL", "CTWN",  "OAFG", "OARA", 
+                                              "OEGY", "OFIL", "OIRN", "OIRQ", 
+                                              "OJPN", "OKOR", "OKRD", "OLAM", 
+                                              "OLEB", "OLIB", "OMAL", "OMRC", 
+                                              "OOEG", "OOTH", "OPOL", "OTHA", 
+                                              "OVIE", "OYEM"),
+                                    "Unknown"=c("NOBT", "REFU", ""))) %>%
+  mutate(Ethnicity_04=as.factor(Ethnicity_04)) %>% 
+  mutate(Ethnicity_04= fct_collapse(Ethnicity_04, 
+                                    "White" =c("WALB", "WBOS", "WBRI", "WCRO",
+                                               "WEEU", "WENG", "WEUR", "WGRC", 
+                                               "WGRE", "WGRK", "WIRI", "WIRT", 
+                                               "WITA", "WKOS", "WOTH", "WOTW", 
+                                               "WOWB", "WPOR", "WROM", "WSCO", 
+                                               "WSER", "WTUC", "WTUK", "WTUR", 
+                                               "WWEL", "WWEU"),
+                                    "Black"=c("BAFR", "BANN", "BAOF","BCON", 
+                                              "BCRB", "BEUR", "BGHA","BNAM", 
+                                              "BNGN", "BOTB", "BOTH","BSLN", 
+                                              "BSOM", "BSUD"),
+                                    "Asian"=c("AAFR", "ABAN", "AKAO",
+                                              "AKPA", "AMPK", "ANEP", "AOPK",
+                                              "AOTA", "AOTH", "APKN", "ASLT",
+                                              "ASNL", "AIND"),
+                                    "Mixed"=c("MACH", "MABL", "MAOE", "MBCH", 
+                                              "MBOE", "MCOE", "MOTH", "MOTM", 
+                                              "MWAI", "MWAO", "MWAP", "MWAS", 
+                                              "MWBA", "MWBC", "MWCH", "MWOE"),
+                                    "Other"=c("CHKC", "CHNE", "COCH", "CTWN",
+                                              "CMAL", "CSNG",  "OAFG", "OARA", 
+                                              "OEGY", "OFIL", "OIRN", "OIRQ", 
+                                              "OJPN", "OKOR", "OKRD", "OLAM", 
+                                              "OLEB", "OLIB", "OMAL", "OMRC", 
+                                              "OOEG", "OOTH", "OTHA", "OVIE", 
+                                              "OYEM", "OPOL"),
+                                    "Unknown"=c("NOBT", "REFU"))) %>% 
+  mutate(Ethnicity_05=as.factor(Ethnicity_05)) %>% 
+  mutate(Ethnicity_05= fct_collapse(Ethnicity_05, 
+                                    "White" =c("WALB", "WBOS", "WBRI", "WCRO",
+                                               "WEEU", "WENG", "WEUR", "WGRC", 
+                                               "WGRE", "WGRK", "WIRI", "WIRT", 
+                                               "WITA", "WKOS", "WOTH", "WOTW", 
+                                               "WOWB", "WPOR", "WROM", "WSCO", 
+                                               "WSER", "WTUC", "WTUK", "WTUR", 
+                                               "WWEL", "WWEU", "WCOR"),
+                                    "Black"=c("BAFR", "BANN", "BAOF","BCON", 
+                                              "BCRB", "BEUR", "BGHA","BNAM", 
+                                              "BNGN", "BOTB", "BOTH","BSLN", 
+                                              "BSOM", "BSUD"),
+                                    "Asian"=c("AAFR", "ABAN", "AKAO", "AKPA", 
+                                              "AMPK", "ANEP", "AOPK", "AOTA", 
+                                              "AOTH", "APKN", "ASLT", "ASNL", 
+                                              "AIND"),
+                                    "Mixed"=c("MABL", "MACH", "MAOE", "MBCH", 
+                                              "MBOE", "MCOE", "MOTH", "MOTM", 
+                                              "MWAI", "MWAO", "MWAP", "MWAS", 
+                                              "MWBA", "MWBC", "MWCH", "MWOE", 
+                                              "MACH"),
+                                    "Other"=c("CHKC", "CHNE", "COCH", "CMAL", 
+                                              "CSNG", "CTWN",  "OAFG", "OARA", 
+                                              "OEGY", "OFIL", "OIRN", "OIRQ", 
+                                              "OJPN", "OKOR", "OKRD", "OLAM", 
+                                              "OLEB", "OLIB", "OMAL", "OMRC", 
+                                              "OOEG", "OOTH", "OTHA", "OVIE", 
+                                              "OYEM", "OPOL"),
+                                    "Unknown"=c("NOBT", "REFU", "UNC", "DEC", "WHE", 
+                                                "WHI", "WHO")))
+
+# Unite ethnicity variables in order of year and change 'Unknown' to NA
+PNC_CENSUS <- PNC_CENSUS %>% mutate(EthnicGroupMajor_SPR06=fct_recode(EthnicGroupMajor_SPR06, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR07=fct_recode(EthnicGroupMajor_SPR07, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR08=fct_recode(EthnicGroupMajor_SPR08, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR09=fct_recode(EthnicGroupMajor_SPR09, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR10=fct_recode(EthnicGroupMajor_SPR10, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR11=fct_recode(EthnicGroupMajor_SPR11, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR12=fct_recode(EthnicGroupMajor_SPR12, NULL="Unknown"),
+                                    EthnicGroupMajor_SPR13=fct_recode(EthnicGroupMajor_SPR13, NULL="Unknown"),
+                                    Ethnicity_03=fct_recode(Ethnicity_03, NULL="Unknown"),
+                                    Ethnicity_04=fct_recode(Ethnicity_04, NULL="Unknown"),
+                                    Ethnicity_05=fct_recode(Ethnicity_05, NULL="Unknown"),
+                                    PRU_EthnicGroupMajor=fct_recode(PRU_EthnicGroupMajor, NULL="Unknown"),
+                                    AP_EthnicGroupMajor=fct_recode(AP_EthnicGroupMajor, NULL="Unknown")) %>%
+  unite(Ethnicity, c(PRU_EthnicGroupMajor, AP_EthnicGroupMajor, Ethnicity_03, Ethnicity_04, 
+                     Ethnicity_05,EthnicGroupMajor_SPR06, EthnicGroupMajor_SPR07, EthnicGroupMajor_SPR08,
+                     EthnicGroupMajor_SPR09, EthnicGroupMajor_SPR10, EthnicGroupMajor_SPR11, 
+                     EthnicGroupMajor_SPR12, EthnicGroupMajor_SPR13), na.rm = TRUE) 
+
+# Use most recent value where there is inconsistency; as all ethnic groups are 5 characters long, 
+# we can retain last 5 characters of the string only 
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Ethnicity= substr(Ethnicity, nchar(Ethnicity)-4, nchar(Ethnicity)))
+
+####### SEN provision variable #######
+# Create an ever SEN variable
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Ever_SENprovision=ifelse(SENprovision_SPR06=="A" | SENprovision_SPR06=="P" | 
+                                                             SENprovision_SPR06=="S" | SENprovision_SPR07=="A" |
+                                                             SENprovision_SPR07=="P" | SENprovision_SPR07=="S" |
+                                                             SENprovision_SPR08=="A" | SENprovision_SPR08=="P" |
+                                                             SENprovision_SPR08=="S" |SENprovision_SPR09=="A" |
+                                                             SENprovision_SPR09=="P" |SENprovision_SPR09=="S" |
+                                                             SENprovision_SPR10=="A" |SENprovision_SPR10=="P" |
+                                                             SENprovision_SPR10=="S" |SENprovision_SPR11=="A" |
+                                                             SENprovision_SPR11=="P" |SENprovision_SPR11=="S" |
+                                                             SENprovision_SPR12=="A" |SENprovision_SPR12=="P" |
+                                                             SENprovision_SPR12=="S" |SENprovision_SPR13=="A" |
+                                                             SENprovision_SPR13=="P" |SENprovision_SPR13=="S" |
+                                                             SENstage_02== "A" | SENstage_02== "P" |
+                                                             SENstage_02== "Q" |SENstage_02== "S" |
+                                                             SENstage_02== "1" | SENstage_02== "2" |
+                                                             SENstage_02== "3" | SENstage_02== "4" |
+                                                             SENstage_02== "5" | SENstatus_03== "A" |
+                                                             SENstatus_03== "P" |SENstatus_03== "Q" |
+                                                             SENstatus_03== "S" | SENstatus_04== "A" |
+                                                             SENstatus_04=="P" | SENstatus_04=="Q" |
+                                                             SENstatus_04=="S" | SENstatus_05=="A" | 
+                                                             SENstatus_05=="P" |  SENstatus_05=="S" | 
+                                                             PRU_SENprovision=="A" | PRU_SENprovision=="P" | 
+                                                             PRU_SENprovision=="S" | AP_SENProvision=="A" | 
+                                                             AP_SENProvision=="P" | AP_SENProvision=="S", 1, 0)) %>%
+  select(-SENprovision_SPR06, -SENprovision_SPR07, -SENprovision_SPR08, -SENprovision_SPR09, -SENprovision_SPR10,
+         -SENprovision_SPR11, -SENprovision_SPR12, -SENprovision_SPR13, -SENstage_02, -SENstatus_03, -SENstatus_04,
+         -SENstatus_05, -PRU_SENprovision, -AP_SENProvision)
+
+# There are some errors in entries for Primary SEN type (only in some years),
+# Create a new factor level indicating incorrect entry
+PNC_CENSUS <- PNC_CENSUS %>% mutate(PrimarySENtype_SPR06 = case_match(PrimarySENtype_SPR06, 
+                                                                    "BESC" ~ "Incorrect_entry",
+                                                                    "BS" ~ "Incorrect_entry",
+                                                                    "EBD" ~ "Incorrect_entry",
+                                                                    "OT" ~ "Incorrect_entry",
+                                                                    "SPL" ~ "Incorrect_entry",
+                                                                    "" ~ NA, .default= PrimarySENtype_SPR06))
+
+PNC_CENSUS <- PNC_CENSUS %>% mutate(PrimarySENtype_SPR07 = case_match(PrimarySENtype_SPR07, "" ~ NA, 
+                                                                      .default= PrimarySENtype_SPR07)) %>%
+                             mutate(PrimarySENtype_SPR08 = case_match(PrimarySENtype_SPR08, "" ~ NA,
+                                           .default= PrimarySENtype_SPR08)) %>%
+                             mutate(PrimarySENtype_SPR09 = case_match(PrimarySENtype_SPR09, "" ~ NA,
+                                           .default= PrimarySENtype_SPR09)) %>%
+                             mutate(PrimarySENtype_SPR10 = case_match(PrimarySENtype_SPR10, "" ~ NA,
+                                           .default= PrimarySENtype_SPR10)) %>%
+                             mutate(PrimarySENtype_SPR11 = case_match(PrimarySENtype_SPR11, "" ~ NA,
+                                           .default= PrimarySENtype_SPR11)) %>%
+                             mutate(PrimarySENtype_SPR12 = case_match(PrimarySENtype_SPR12, "" ~ NA,
+                                           .default= PrimarySENtype_SPR12)) %>%
+                             mutate(PrimarySENtype_SPR13 = case_match(PrimarySENtype_SPR13, "" ~ NA,
+                                           .default= PrimarySENtype_SPR13))
+
+PNC_CENSUS <- PNC_CENSUS %>% mutate(PrimarySENtype_05 = case_match(PrimarySENtype_05, "52" ~ "Incorrect_entry",
+                                                                 "BS" ~ "Incorrect_entry",
+                                                                 "DYSL" ~ "Incorrect_entry",
+                                                                 "EB" ~ "Incorrect_entry",
+                                                                 "LD" ~ "Incorrect_entry",
+                                                                 "OT" ~ "Incorrect_entry",
+                                                                 "X" ~ "Incorrect_entry",
+                                                                 "" ~ NA,
+                                                                 .default= PrimarySENtype_05))
+PNC_CENSUS <- PNC_CENSUS %>% mutate(PRU_PrimarySENtype = case_match(PRU_PrimarySENtype,
+                                                                  "besd" ~ "Incorrect_entry",
+                                                                  "" ~ NA,
+                                                                  .default= PRU_PrimarySENtype))
+
+####### Academic year variable #######
+# Create academic year cohorts starting with 1/09/90-31/10/91 = "1" and ending with 1/09/96-31/10/97 = "7"
+# (these are rough as date of birth does not strictly group academic year, particularly those born in July/August)
+
+# First create copies of the MOB and YOB variables and merge to make it a date
+PNC_CENSUS <- PNC_CENSUS %>% mutate(MOB2=MOB) %>% mutate(YOB2=YOB) %>% 
+  unite(Birth_MY, c(MOB2, YOB2), sep = "/") %>% 
+  mutate(Birth_MY= lubridate::my(Birth_MY))
+# Note: this makes every date the 1st of the month
+
+# Create intervals for each academic year (Academicyear_E91 > academic year ending 1991) 
+Academicyear_E91 <- interval(dmy("01-09-1990"), dmy("01-08-1991"))     
+Academicyear_E92 <- interval(dmy("01-09-1991"), dmy("01-08-1992"))
+Academicyear_E93 <- interval(dmy("01-09-1992"), dmy("01-08-1993"))
+Academicyear_E94 <- interval(dmy("01-09-1993"), dmy("01-08-1994"))
+Academicyear_E95 <- interval(dmy("01-09-1994"), dmy("01-08-1995"))
+Academicyear_E96 <- interval(dmy("01-09-1995"), dmy("01-08-1996"))
+Academicyear_E97 <- interval(dmy("01-09-1996"), dmy("01-08-1997"))
+
+# Create a variable according to academic year
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Academicyear=as.factor(ifelse(Birth_MY %within% Academicyear_E91, "1",
+                                                           ifelse(Birth_MY %within% Academicyear_E92, "2", 
+                                                           ifelse(Birth_MY %within% Academicyear_E93, "3",
+                                                           ifelse(Birth_MY %within% Academicyear_E94, "4",
+                                                           ifelse(Birth_MY %within% Academicyear_E95, "5",
+                                                           ifelse(Birth_MY %within% Academicyear_E96, "6",
+                                                           ifelse(Birth_MY %within% Academicyear_E97, "7", NA))))))))) %>% select(-Birth_MY)
+
+#Change character variables to factors
+PNC_CENSUS <- PNC_CENSUS %>% mutate(across(where(is.character),as.factor))
+
+####### Persistent offender variable #######
+# Create a persistent/prolific offender variable for each age category 
+# This is defined as anyone with a total number of offences above the median for each age category 
+# (of females only & excluding zeros)
+
+# Juvenile persistent
+PNC_CENSUS %>%   filter(Gender=="F") %>% filter(Juvenile_offences_Nrow!=0) %>% 
+  summarise(median(Juvenile_offences_Nrow))
+PNC_CENSUS <- PNC_CENSUS %>% group_by(MoJUID) %>% 
+  mutate(Female_Persistent_Juv=+any(Juvenile_offences_Nrow > 1)) %>% 
+  ungroup() 
+# Young adult persistent
+PNC_CENSUS %>%  filter(Gender=="F") %>% filter(Young_Adult_offences_Nrow!=0) %>% 
+  summarise(median(Young_Adult_offences_Nrow))
+PNC_CENSUS <- PNC_CENSUS %>% group_by(MoJUID) %>% 
+  mutate(Female_Persistent_YA =+any(Young_Adult_offences_Nrow > 2))%>%
+  ungroup()
+# Adult persistent
+PNC_CENSUS %>% filter(Gender=="F") %>% filter(Adult_offences_Nrow!=0) %>% 
+  summarise(median(Adult_offences_Nrow))
+PNC_CENSUS <- PNC_CENSUS %>% group_by(MoJUID) %>% 
+  mutate(Female_Persistent_Adult =+any(Adult_offences_Nrow > 4))%>%
+  ungroup()
+
+####### Prepare indicator variables for LCA #######
+# Variables required for LCA need to be dichotomous/polytomous numerical
+# in order to be included in the model from 1+, change all persistence variables and categorical
+# age at first and last offence variables
+
+# Recode age of first offence to be in a logical order (eg., child > adult) and convert to numeric 
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Age_first_offence_category=fct_relevel(Age_first_offence_category, 
+                                                                         "Child", 
+                                                                         "Adolescent", 
+                                                                         "Young adult", 
+                                                                         "Adult")) %>% 
+  mutate(Age_first_offence_category=as.numeric(Age_first_offence_category)) 
+
+# Do the same as above for age of last offence 
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Age_last_offence_category=fct_relevel(Age_last_offence_category, 
+                                                                        "Child/Adolescent",
+                                                                        "Young adult", 
+                                                                        "Adult")) %>% 
+  mutate(Age_last_offence_category=as.numeric(Age_last_offence_category)) 
+
+# As values of variables for LCA need to be from 1 upwards, change the values of levels for 
+# persistence variables and ever custodial variable 
+PNC_CENSUS <- PNC_CENSUS %>% mutate(Female_Persistent_Adult= recode(Female_Persistent_Adult, 
+                                                                  "1"="2", 
+                                                                  "0"="1"),
+                                    Female_Persistent_Adult=as.factor(Female_Persistent_Adult),
+                                    Female_Persistent_YA= recode(Female_Persistent_YA, 
+                                                                 "1"="2", 
+                                                                 "0"="1"),
+                                    Female_Persistent_YA=as.factor(Female_Persistent_YA),
+                                    Female_Persistent_Juv= recode(Female_Persistent_Juv, 
+                                                                 "1"="2",
+                                                                 "0"="1"),
+                                    Female_Persistent_Juv=as.factor(Female_Persistent_Juv),
+                                    Ever_Custodial= recode(Ever_Custodial, 
+                                                                 "1"="2", 
+                                                                 "0"="1"),
+                                    Ever_Custodial=as.factor(Ever_Custodial),
+                                    Violent_ContactSex_Offender= recode(Violent_ContactSex_Offender, 
+                                                                 "1"="2", 
+                                                                 "0"="1"),
+                                    Violent_ContactSex_Offender=as.factor(Violent_ContactSex_Offender))
+
+####### Age check #######
+# To check that age is correct, we can subtract YOB from Year of first offence and make this a new variable,
+# then minus this variable from age at first offence, and check for values above 1 or below -1
+PNC_AGE_CHECK <- PNC_CENSUS %>% mutate(calcage = Year_First_Offence_OSD - YOB_N, 
+                                      age_diff=calcage - Age_First_Offence) %>%
+  filter(age_diff > 1 | age_diff< -1) %>% 
+  select(age_diff, calcage, Age_First_Offence, Year_First_Offence_OSD, YOB_N)  %>%  
+  arrange(desc(age_diff))
+
+# Create dataset without inconsistent YOB/MOB and incompatible ages
+PNC_CENSUS <- PNC_CENSUS %>%
+  mutate(calcage = Year_First_Offence_OSD - YOB_N, 
+         age_diff=calcage - Age_First_Offence) %>%
+  filter(age_diff == -1 | age_diff == 1 | age_diff == 0)  %>% select(-age_diff, -calcage)
