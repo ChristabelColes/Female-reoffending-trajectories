@@ -1,0 +1,24 @@
+TITLE: Latent class analysis, 4 classes with custodial sentencing 
+DATA: FILE=enterfilepath;
+VARIABLE: NAMES= MoJUID Age_first_off Age_last_off P_Juv P_YA P_Ad EC; 
+IDVARIABLE= MoJUID;
+     CATEGORICAL = Age_first_off Age_last_off P_Juv P_YA P_Ad;
+     CLASSES = C(4); 
+     
+ANALYSIS: TYPE=MIXTURE; 
+STARTS= 1000 100; 
+STITERATIONS = 50; 
+LRTSTARTS = 0 0 5000 200;
+
+MODEL: %OVERALL%  
+       C ON EC;
+
+PLOT: TYPE= PLOT3; 
+SERIES= Age_first_off (1) Age_last_off(2) P_Juv (3)
+     P_YA (4) P_Ad (5); 
+
+OUTPUT: TECH10 TECH11 TECH14; 
+
+SAVEDATA: FILE= DATA_4CLASSES_COV.DAT; 
+SAVE= CPROBABILITIES;
+RESULTS= RESULTS_4CLASSES_COV;
